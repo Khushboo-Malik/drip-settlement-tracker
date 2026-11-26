@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invoice Settlement Tracker (concept)</title>
+<style>
+  :root{--ink:#1d2430;--mute:#667085;--line:#e4e7ec;--bg:#f7f8fa;--ok:#12805c;--warn:#b54708;--bad:#b42318;--acc:#2a5bd7}
+  *{box-sizing:border-box}
+  body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+  header{padding:20px 24px 8px;max-width:1100px;margin:auto}
+  h1{font-size:20px;margin:0 0 4px}
+  .note{color:var(--mute);max-width:760px}
+  .tag{display:inline-block;font-size:11px;background:#eef2ff;color:var(--acc);padding:2px 8px;border-radius:99px;margin-bottom:8px}
+  main{max-width:1100px;margin:auto;padding:8px 24px 40px}
+  .row{display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin:12px 0}
+  .card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+  .kpi b{display:block;font-size:20px}
+  .kpi span{color:var(--mute);font-size:12px}
+  table{width:100%;border-collapse:collapse;background:#fff}
+  th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+  th{font-size:12px;color:var(--mute);font-weight:600;background:#fafbfc}
+  td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+  .wrap{overflow-x:auto;border:1px solid var(--line);border-radius:10px}
+  .pill{font-size:12px;padding:2px 8px;border-radius:99px;font-weight:600}
+  .Settled{background:#e7f6ef;color:var(--ok)} .Short{background:#fef0c7;color:var(--warn)}
+  .Overdue{background:#fee4e2;color:var(--bad)} .Open{background:#eef2ff;color:var(--acc)}
+  .why{color:var(--mute);font-size:12px;white-space:normal;min-width:240px}
+  h2{font-size:15px;margin:22px 0 8px}
+  input[type=range]{width:260px}
+  .rem td{font-size:13px}
+  footer{color:var(--mute);font-size:12px;max-width:1100px;margin:auto;padding:0 24px 30px}
+</style>
+</head>
+<body>
+<header>
+  <div class="tag">Unofficial concept by Khushboo Malik · sample data only</div>
+  <h1>Invoice Settlement Tracker for export finance</h1>
+  <p class="note">I was reading how Drip's export finance works: 80% advance on the invoice, the buyer pays Drip, and the exporter gets the remaining 20% minus charges. The step exporters can't see clearly is the last one: which buyer remittance settled which invoice, and why the balance is what it is. So I tried a small tracker that matches remittances to invoices (including bank-charge deductions and one payment covering two invoices) and explains every balance line by line.</p>
+</header>
+<main>
+  <div class="row card">
+    <label>As-of date: <b id="asofLbl"></b></label>
+    <input id="asof" type="range" min="0" max="120" value="100">
+    <label>Discount fee: <b id="feeLbl"></b> / 30 days</label>
+    <input id="fee" type="range" min="50" max="200" value="110">
+  </div>
+  <div class="kpis" id="kpis"></div>
+
+  <h2>Invoices</h2>
+  <div class="wrap"><table id="inv"></table></div>
+
+  <h2>Buyer remittances and how they were matched</h2>
+  <div class="wrap"><table id="rem" class="rem"></table></div>
+</main>
+<footer>How matching works: 1) invoice number in the payment reference, 2) exact or near amount for the same buyer (within the usual bank charge), 3) a combination of the buyer's open invoices that adds up to the payment. Each remittance is applied once, keyed on its bank reference, so a re-sent bank file never double-counts money. Fees are computed per day from advance date to collection date.</footer>
+
+<script>
+const START = new Date('2026-08-01');
+const day = d => new Date(START.getTime() + d*864e5);
+const fmtD = d => d.toLocaleDateString('en-GB',{day:'2-digit',month:'short'});
+const usd = n => (n<0?'-':'') + '$' + Math.abs(n).toLocaleString('en-US',{maximumFractionDigits:0});
+
+// Sample data (fictional exporters and buyers)
+const invoices = [
+  {no:'EXP-1041', buyer:'Hartwell Home Goods (US)', amt:42000, adv:3,  due:63},
+  {no:'EXP-1042', buyer:'Hartwell Home Goods (US)', amt:18500, adv:9,  due:69},
+  {no:'EXP-1043', buyer:'Nordlicht Textil GmbH (DE)', amt:27300, adv:12, due:72},
+  {no:'EXP-1044', buyer:'Pacific Crest Retail (US)', amt:35800, adv:20, due:80},
+  {no:'EXP-1045', buyer:'Lumen Interiors Ltd (UK)', amt:12900, adv:25, due:70},
+  {no:'EXP-1046', buyer:'Nordlicht Textil GmbH (DE)', amt:22150, adv:31, due:91},
+  {no:'EXP-1047', buyer:'Pacific Crest Retail (US)', amt:16400, adv:38, due:98},
+];
+// Remittances as they appear in the collection account (one is a duplicate line from a re-sent bank file)
+const remits = [
+  {ref:'SWIFT 7731 INV EXP-1041', buyer:'Hartwell Home Goods (US)', amt:41975, d:61},
+  {ref:'ACH 55102', buyer:'Hartwell Home Goods (US)', amt:18500, d:66},
+  {ref:'SWIFT 8820 NORDLICHT', buyer:'Nordlicht Textil GmbH (DE)', amt:49415, d:74},
+  {ref:'SWIFT 8820 NORDLICHT', buyer:'Nordlicht Textil GmbH (DE)', amt:49415, d:74},
+  {ref:'FPS 1190 LUMEN', buyer:'Lumen Interiors Ltd (UK)', amt:11000, d:73},
+  {ref:'ACH 60417 PCR', buyer:'Pacific Crest Retail (US)', amt:35780, d:84},
+];
+const BANK_CHARGE_TOL = 60;
+
+function subsetMatch(open, target){
+  // find a combination of 2-3 open invoices whose total is within tolerance of target
+  for (let i=0;i<open.length;i++) for (let j=i+1;j<open.length;j++){
+    const s = open[i].amt+open[j].amt;
+    if (Math.abs(s-target)<=BANK_CHARGE_TOL) return [open[i],open[j]];
+    for (let k=j+1;k<open.length;k++){
+      const s3 = s+open[k].amt;
+      if (Math.abs(s3-target)<=BANK_CHARGE_TOL) return [open[i],open[j],open[k]];
+    }
+  }
+  return null;
+}
+
+function run(){
+  const asof = +document.getElementById('asof').value;
+  const feePct = +document.getElementById('fee').value/100; // % per 30 days
+  document.getElementById('asofLbl').textContent = fmtD(day(asof))+' 2026';
+  document.getElementById('feeLbl').textContent = feePct.toFixed(2)+'%';
+
+  const inv = invoices.map(x=>({...x, collected:0, charges:0, paidOn:null, how:[]}));
+  const seen = new Set();
+  const remRows = [];
+  for (const r of remits.filter(r=>r.d<=asof)){
+    const key = r.ref+'|'+r.amt+'|'+r.d;
+    if (seen.has(key)){ remRows.push({...r, match:'—', how:'Duplicate line (same bank ref, amount, date). Ignored, not counted twice.', dup:true}); continue; }
+    seen.add(key);
+    const open = inv.filter(i=>i.buyer===r.buyer && i.collected===0);
+    let hit=null, how='';
+    const byRef = open.find(i=>r.ref.includes(i.no));
+    if (byRef){ hit=[byRef]; how='Invoice number found in payment reference.'; }
+    if (!hit){ const near = open.find(i=>Math.abs(i.amt-r.amt)<=BANK_CHARGE_TOL); if(near){hit=[near]; how='Same buyer, amount within bank-charge tolerance.';} }
+    if (!hit){ const combo = subsetMatch(open, r.amt); if(combo){hit=combo; how='One payment covering '+combo.length+' invoices (amounts add up).';} }
+    if (!hit && open.length){ const oldest=[...open].sort((a,b)=>a.due-b.due)[0]; hit=[oldest]; how='No exact match: applied to oldest open invoice as a part payment.'; }
+    if (hit){
+      const total = hit.reduce((s,i)=>s+i.amt,0);
+      let left = r.amt;
+      hit.forEach((i,idx)=>{
+        const share = idx===hit.length-1 ? left : Math.round(r.amt*i.amt/total);
+        left -= share;
+        i.collected = share; i.paidOn = r.d;
+        const gap = i.amt - share;
+        if (gap>0 && gap<=BANK_CHARGE_TOL) { i.charges = gap; }
+        i.how.push(r.ref);
+      });
+    }
+    remRows.push({...r, match: hit? hit.map(i=>i.no).join(' + ') : 'Unmatched', how});
+  }
+
+  let tAdv=0,tCol=0,tBal=0,tOver=0;
+  const rows = inv.map(i=>{
+    const advance = Math.round(i.amt*0.8);
+    const endDay = i.paidOn ?? asof;
+    const days = Math.max(0,endDay - i.adv);
+    const fee = Math.round(advance*feePct/100*days/30);
+    let status, why;
+    if (i.collected===0){
+      if (asof>i.due){ status='Overdue'; why=`Buyer payment ${asof-i.due} days past due. Fee keeps accruing on the ${usd(advance)} advance.`; tOver+=i.amt; }
+      else { status='Open'; why=`Due ${fmtD(day(i.due))}. Nothing collected yet.`; }
+    } else if (i.collected + i.charges >= i.amt){
+      status='Settled';
+      why = i.charges? `Buyer's bank deducted ${usd(i.charges)}; treated as bank charges.` : 'Paid in full.';
+    } else {
+      status='Short'; why=`Buyer paid ${usd(i.collected)} of ${usd(i.amt)}. ${usd(i.amt-i.collected)} still owed by buyer.`;
+    }
+    const balance = i.collected ? Math.max(0, i.collected - advance - fee) : 0;
+    tAdv+=advance; tCol+=i.collected; tBal+=balance;
+    return `<tr><td>${i.no}</td><td>${i.buyer}</td><td class="num">${usd(i.amt)}</td><td class="num">${usd(advance)}<br><span class="why">on ${fmtD(day(i.adv))}</span></td>
+      <td class="num">${i.collected?usd(i.collected):'—'}${i.paidOn!=null?`<br><span class="why">on ${fmtD(day(i.paidOn))}</span>`:''}</td>
+      <td class="num">${usd(fee)}<br><span class="why">${days} days</span></td>
+      <td class="num"><b>${i.collected?usd(balance):'—'}</b></td>
+      <td><span class="pill ${status}">${status==='Short'?'Short paid':status}</span></td><td class="why">${why}${i.collected?` Balance = ${usd(i.collected)} collected − ${usd(advance)} advance − ${usd(fee)} fee.`:''}</td></tr>`;
+  }).join('');
+  document.getElementById('inv').innerHTML = `<tr><th>Invoice</th><th>Buyer</th><th class="num">Value</th><th class="num">80% advance</th><th class="num">Collected</th><th class="num">Fee</th><th class="num">Balance to you</th><th>Status</th><th>Why</th></tr>`+rows;
+
+  document.getElementById('rem').innerHTML = `<tr><th>Date</th><th>Bank reference</th><th>Buyer</th><th class="num">Amount</th><th>Applied to</th><th>Rule used</th></tr>`+
+    (remRows.length? remRows.map(r=>`<tr style="${r.dup?'opacity:.55':''}"><td>${fmtD(day(r.d))}</td><td>${r.ref}</td><td>${r.buyer}</td><td class="num">${usd(r.amt)}</td><td>${r.match}</td><td class="why">${r.how}</td></tr>`).join('') : `<tr><td colspan=6 class="why">No remittances yet as of this date. Move the slider right.</td></tr>`);
+
+  document.getElementById('kpis').innerHTML = [
+    ['Advanced so far',usd(tAdv)],['Collected from buyers',usd(tCol)],['Balance released to you',usd(tBal)],['Overdue invoice value',usd(tOver)]
+  ].map(([a,b])=>`<div class="card kpi"><span>${a}</span><b>${b}</b></div>`).join('');
+}
+document.getElementById('asof').oninput=run;
+document.getElementById('fee').oninput=run;
+run();
+</script>
+</body>
+</html>
